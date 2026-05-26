@@ -1,0 +1,18 @@
+# Render 一键部署：https://render.com
+# 在 Dashboard 绑定本仓库后，Render 会读取此文件。
+# 数据库请使用 Supabase 免费 PostgreSQL，将连接串填入 DATABASE_URL。
+
+services:
+  - type: web
+    name: xingshi-tiku
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: streamlit run app.py --server.port=$PORT --server.address=0.0.0.0 --server.headless=true
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.11.9"
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: DATABASE_URL
+        sync: false
