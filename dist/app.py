@@ -83,7 +83,7 @@ def render_feedback_section() -> None:
     for item in rows:
         with st.container(border=True):
             who = (item.get("nickname") or "").strip() or "匿名同学"
-            st.markdown(f"**{who}** · {item['created_at']}")
+            st.markdown(f"**{who}**")
             st.write(item["content"])
 
 
@@ -97,7 +97,7 @@ def render_feedback_admin() -> None:
     for item in rows:
         with st.container(border=True):
             who = (item.get("nickname") or "").strip() or "匿名同学"
-            st.markdown(f"**#{item['id']}** · {who} · {item['created_at']}")
+            st.markdown(f"**#{item['id']}** · {who}")
             st.write(item["content"])
             if st.button("删除此条", key=f"del_fb_{item['id']}"):
                 delete_feedback(item["id"])
