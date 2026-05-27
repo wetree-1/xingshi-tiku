@@ -4,7 +4,7 @@
 import os
 import streamlit as st
 
-from tiku.config import DEFAULT_ADMIN_PASSWORD
+from tiku.config import DEFAULT_ADMIN_PASSWORD, TIEBA_FEEDBACK_URL
 from tiku.db import (
     add_submission,
     approve_submission,
@@ -46,6 +46,28 @@ def load_runtime_secrets():
 
 def admin_password() -> str:
     return os.getenv("ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD)
+
+
+def tieba_feedback_url() -> str:
+    """贴吧讨论帖链接，优先读 secrets / 环境变量，其次读 config。"""
+    try:
+        if "tieba_feedback_url" in st.secrets:
+            url = str(st.secrets["tieba_feedback_url"]).strip()
+            if url:
+                return url
+    except Exception:
+        pass
+    return (os.getenv("TIEBA_FEEDBACK_URL") or TIEBA_FEEDBACK_URL or "").strip()
+
+
+def render_feedback_sidebar() -> None:
+    url = tieba_feedback_url()
+    if not url:
+        return
+    st.sidebar.markdown("### 反馈与讨论")
+    st.sidebar.caption("题库有错、搜不到、功能建议，欢迎到贴吧留言。")
+    st.sidebar.link_button("前往贴吧讨论帖", url, use_container_width=True)
+    st.sidebar.markdown("---")
 
 
 def ensure_db():
@@ -367,7 +389,12 @@ def main():
     mode = db_mode()
     st.caption(f"精简版 · {'云端 PostgreSQL' if mode == 'postgresql' else '本地 SQLite'} · 题库优先")
 
+    fb_url = tieba_feedback_url()
+    if fb_url:
+        st.markdown(f"💬 **有问题或建议？** 欢迎到 [贴吧讨论帖]({fb_url}) 留言反馈。")
+
     _render_admin_login_sidebar()
+    render_feedback_sidebar()
 
     m1, m2, m3, m4, m5, m6 = st.tabs(
         ["搜题", "上传新题", "浏览题库", "使用说明", "审核", "题库编辑"]
