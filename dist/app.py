@@ -4,19 +4,24 @@
 import os
 import streamlit as st
 
-from config import DEFAULT_ADMIN_PASSWORD
-from db import (
+from tiku.config import DEFAULT_ADMIN_PASSWORD
+from tiku.db import (
+    add_submission,
     approve_submission,
     db_mode,
+    delete_question,
+    get_question,
     init_db,
+    insert_question_admin,
     list_pending_submissions,
     list_questions,
     reject_submission,
+    search_questions_admin,
     stats,
-    add_submission,
+    update_question,
 )
-from search import search
-from usage_guide import USAGE_FOR_ADMIN, USAGE_FOR_CLASSMATES
+from tiku.search import search
+from tiku.usage_guide import USAGE_FOR_ADMIN, USAGE_FOR_CLASSMATES
 
 st.set_page_config(
     page_title="形势与政策题库检索",
@@ -72,9 +77,7 @@ def render_search_page():
             return
         for i, item in enumerate(results, 1):
             with st.container(border=True):
-                meta = f"匹配度 {item['score']:.0%} · {item['topic']}"
-                if item.get("num"):
-                    meta += f" · 题号 {item['num']}"
+                meta = f"匹配度 {item['score']:.0%} · {item['topic']} · {item.get('qtype', '填空')}"
                 st.caption(meta)
                 st.markdown(f"**题干：** {item['stem']}")
                 if item.get("options"):
@@ -114,27 +117,47 @@ def render_upload_page():
         st.success(f"已提交，编号 #{sid}，请等待管理员审核。")
 
 
+def _stem_preview(stem: str, max_len: int = 36) -> str:
+    text = stem.replace("\n", " ").strip()
+    if len(text) <= max_len:
+        return text
+    return text[: max_len - 1] + "…"
+
+
 def render_browse_page():
     st.header("📋 题库浏览")
-    topic = st.selectbox("按专题浏览", TOPICS, key="browse_topic")
-    rows = list_questions(None if topic == "全部" else topic)
+    st.caption("按专题分类浏览；不显示题号（不同同学题库编号可能不同）。")
+
+    topic_filter = st.selectbox("选择专题", TOPICS, key="browse_topic")
+    rows = list_questions(None if topic_filter == "全部" else topic_filter)
     st.caption(f"共 {len(rows)} 题")
+
+    topics_to_show = TOPICS[1:] if topic_filter == "全部" else [topic_filter]
+    grouped: dict[str, list] = {t: [] for t in topics_to_show}
     for row in rows:
-        label = f"[{row['topic']}]"
-        if row.get("num"):
-            label += f" 第{row['num']}题"
-        with st.expander(label):
-            st.write(row["stem"])
-            st.write(f"**答案：** {row['answer']}")
-            if row.get("options"):
-                st.write(f"**选项：** {row['options'].replace('|', ' | ')}")
-            if row.get("note"):
-                st.write(f"*{row['note']}*")
+        if row["topic"] in grouped:
+            grouped[row["topic"]].append(row)
+
+    for topic in topics_to_show:
+        topic_rows = grouped[topic]
+        if not topic_rows:
+            continue
+        with st.expander(f"**{topic}** · {len(topic_rows)} 题", expanded=(topic_filter != "全部")):
+            for row in topic_rows:
+                label = f"{row['qtype']} · {_stem_preview(row['stem'])}"
+                with st.container(border=True):
+                    st.markdown(f"**{label}**")
+                    st.write(row["stem"])
+                    st.write(f"**答案：** {row['answer']}")
+                    if row.get("options"):
+                        st.write(f"**选项：** {row['options'].replace('|', ' | ')}")
+                    if row.get("note"):
+                        st.write(f"*{row['note']}*")
 
 
 def render_guide_page(for_admin: bool = False):
     st.header("📖 使用说明")
-    st.info("若校园网无法互访，或不想电脑一直开着，请阅读 **云端部署说明.md**（Supabase + Streamlit 免费部署，固定网址，¥0）。")
+    st.info("若校园网无法互访，或不想电脑一直开着，请阅读 **docs/部署指南.md**（Supabase + Streamlit 免费部署，固定网址，¥0）。")
     if for_admin:
         st.markdown(USAGE_FOR_ADMIN)
     else:
@@ -143,11 +166,160 @@ def render_guide_page(for_admin: bool = False):
             st.markdown(USAGE_FOR_ADMIN)
 
 
+def _is_admin() -> bool:
+    return bool(st.session_state.get("admin_ok"))
+
+
+def _render_admin_login_sidebar() -> None:
+    """侧边栏统一登录，避免「审核」「题库编辑」两个标签重复创建同一 key。"""
+    st.sidebar.markdown("### 管理员")
+    if _is_admin():
+        st.sidebar.success("已登录")
+        if st.sidebar.button("退出登录", use_container_width=True):
+            st.session_state.pop("admin_ok", None)
+            st.rerun()
+        return
+    pwd = st.sidebar.text_input("口令", type="password", key="admin_pwd_gate")
+    if pwd and pwd == admin_password():
+        st.session_state["admin_ok"] = True
+        st.rerun()
+    st.sidebar.caption("登录后可使用「审核」「题库编辑」。")
+
+
+def render_edit_bank_page():
+    st.header("✏️ 题库编辑")
+    st.caption("仅管理员可用。修改直接写入云端数据库，同学搜题即时生效。")
+
+    if not _is_admin():
+        st.info("请先在左侧边栏输入管理员口令登录。")
+        return
+
+    st.warning(
+        "录入时若把**试卷里已填写的作答**抄进题干，请在此改正：题干空位统一用 **____**，答案只写在下方「标准答案」栏。"
+    )
+
+    tab_list, tab_new = st.tabs(["查找并修改", "手动新增"])
+
+    with tab_list:
+        c1, c2, c3 = st.columns([1, 2, 1])
+        with c1:
+            filter_topic = st.selectbox("专题", TOPICS, key="edit_filter_topic")
+        with c2:
+            keyword = st.text_input("搜索题干/答案关键词", key="edit_keyword")
+        with c3:
+            if st.button("刷新列表", use_container_width=True):
+                st.rerun()
+
+        rows = search_questions_admin(
+            keyword=keyword,
+            topic=None if filter_topic == "全部" else filter_topic,
+            limit=500,
+        )
+        st.caption(f"共 {len(rows)} 条（数据库 ID 仅管理员可见）")
+
+        if not rows:
+            st.info("没有匹配题目。")
+            return
+
+        id_options = {
+            f"#{r['id']} · {r['topic']} · {r['qtype']} · {_stem_preview(r['stem'], 48)}": r["id"]
+            for r in rows
+        }
+        pick_label = st.selectbox("选择要编辑的题目", list(id_options.keys()), key="edit_pick")
+        qid = id_options[pick_label]
+        row = get_question(qid)
+        if not row:
+            st.error("题目不存在，请刷新列表。")
+            return
+
+        with st.form(f"edit_form_{qid}", clear_on_submit=False):
+            st.caption(f"数据库 ID：**{qid}** · 来源：{row.get('source') or '—'}")
+            f1, f2 = st.columns(2)
+            with f1:
+                edit_topic = st.selectbox(
+                    "专题",
+                    TOPICS[1:],
+                    index=TOPICS[1:].index(row["topic"]) if row["topic"] in TOPICS[1:] else 0,
+                )
+            with f2:
+                edit_qtype = st.selectbox(
+                    "题型",
+                    QTYPES,
+                    index=QTYPES.index(row["qtype"]) if row["qtype"] in QTYPES else 0,
+                )
+            edit_stem = st.text_area(
+                "题干（空位用 ____ ）",
+                value=row["stem"],
+                height=160,
+                help="不要保留别人作答填在空里的字，只保留题目原文 + ____",
+            )
+            edit_answer = st.text_input("标准答案", value=row["answer"])
+            edit_options = st.text_input(
+                "选项（多选/单选，用 | 分隔）",
+                value=row.get("options") or "",
+            )
+            edit_note = st.text_input("备注", value=row.get("note") or "")
+
+            b1, b2 = st.columns(2)
+            save = b1.form_submit_button("保存修改", type="primary", use_container_width=True)
+            delete = b2.form_submit_button("删除此题", use_container_width=True)
+
+        if save:
+            try:
+                update_question(
+                    qid,
+                    topic=edit_topic,
+                    qtype=edit_qtype,
+                    stem=edit_stem,
+                    answer=edit_answer,
+                    options=edit_options or None,
+                    note=edit_note or None,
+                )
+                st.success(f"已保存 #{qid}")
+                st.rerun()
+            except Exception as exc:
+                st.error(str(exc))
+
+        if delete:
+            try:
+                delete_question(qid)
+                st.success(f"已删除 #{qid}")
+                st.rerun()
+            except Exception as exc:
+                st.error(str(exc))
+
+    with tab_new:
+        with st.form("admin_new_question"):
+            st.markdown("**新增一道题**（直接入库，无需审核）")
+            n1, n2 = st.columns(2)
+            with n1:
+                new_topic = st.selectbox("专题", TOPICS[1:])
+            with n2:
+                new_qtype = st.selectbox("题型", QTYPES)
+            new_stem = st.text_area("题干 *", height=140, placeholder="空位用 ____")
+            new_answer = st.text_input("标准答案 *")
+            new_options = st.text_input("选项（可选）")
+            new_note = st.text_input("备注（可选）")
+            if st.form_submit_button("加入题库", type="primary"):
+                if not new_stem.strip() or not new_answer.strip():
+                    st.error("题干和答案不能为空。")
+                else:
+                    nid = insert_question_admin(
+                        topic=new_topic,
+                        qtype=new_qtype,
+                        stem=new_stem,
+                        answer=new_answer,
+                        options=new_options or None,
+                        note=new_note or None,
+                    )
+                    st.success(f"已新增 #{nid}")
+                    st.rerun()
+
+
 def render_admin_page():
     st.header("🛠 审核管理")
-    pwd = st.text_input("管理员口令", type="password")
-    if pwd != admin_password():
-        st.info("请输入管理员口令。")
+    if not _is_admin():
+        st.info("请先在左侧边栏输入管理员口令登录。")
         return
 
     pending = list_pending_submissions()
@@ -180,14 +352,26 @@ def render_admin_page():
 
 def main():
     load_runtime_secrets()
-    ensure_db()
-    s = stats()
-
     st.title("形势与政策 · 题库检索")
+    try:
+        with st.spinner("正在连接题库数据库，首次启动可能需 10–30 秒…"):
+            ensure_db()
+        s = stats()
+    except Exception as exc:
+        st.error(f"启动失败：{exc}")
+        st.markdown(
+            "**请检查：** Streamlit → Settings → Secrets 是否已粘贴 `database_url` 和 `admin_password`；"
+            "或打开 **Manage app → Logs** 查看详细报错。"
+        )
+        return
     mode = db_mode()
     st.caption(f"精简版 · {'云端 PostgreSQL' if mode == 'postgresql' else '本地 SQLite'} · 题库优先")
 
-    m1, m2, m3, m4, m5 = st.tabs(["搜题", "上传新题", "浏览题库", "使用说明", "审核"])
+    _render_admin_login_sidebar()
+
+    m1, m2, m3, m4, m5, m6 = st.tabs(
+        ["搜题", "上传新题", "浏览题库", "使用说明", "审核", "题库编辑"]
+    )
 
     with m1:
         render_search_page()
@@ -199,6 +383,8 @@ def main():
         render_guide_page()
     with m5:
         render_admin_page()
+    with m6:
+        render_edit_bank_page()
 
     st.sidebar.markdown("### 统计")
     st.sidebar.write(f"已收录：**{s['approved']}** 题")
@@ -207,7 +393,7 @@ def main():
     st.sidebar.markdown("**默认审核口令**")
     st.sidebar.code(DEFAULT_ADMIN_PASSWORD)
     st.sidebar.caption("可在 `.streamlit/secrets.toml` 中设置 admin_password 修改。")
-    st.sidebar.caption("云端部署见项目内「云端部署说明.md」。")
+    st.sidebar.caption("云端部署见 docs/部署指南.md。")
     st.sidebar.markdown("---")
     if db_mode() == "sqlite":
         st.sidebar.markdown("### 同学访问（本地）")
