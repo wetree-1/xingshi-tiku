@@ -390,10 +390,8 @@ def main():
     st.sidebar.write(f"已收录：**{s['approved']}** 题")
     st.sidebar.write(f"待审核：**{s['pending']}** 条")
     st.sidebar.markdown("---")
-    st.sidebar.markdown("**默认审核口令**")
-    st.sidebar.code(DEFAULT_ADMIN_PASSWORD)
-    st.sidebar.caption("可在 `.streamlit/secrets.toml` 中设置 admin_password 修改。")
-    st.sidebar.caption("云端部署见 docs/部署指南.md。")
+    if _is_admin():
+        st.sidebar.caption("管理员已登录。改口令：Streamlit → Settings → Secrets → admin_password。")
     st.sidebar.markdown("---")
     if db_mode() == "sqlite":
         st.sidebar.markdown("### 同学访问（本地）")
