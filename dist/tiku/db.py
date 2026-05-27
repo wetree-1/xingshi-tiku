@@ -513,5 +513,16 @@ def list_feedback(limit: int = 100) -> list[dict[str, Any]]:
         return _fetchall(cur)
 
 
+def delete_feedback(feedback_id: int) -> None:
+    with connect() as conn:
+        cur = _execute(conn, "DELETE FROM feedback WHERE id = ?", (feedback_id,))
+        if _use_postgres():
+            deleted = cur.rowcount
+        else:
+            deleted = cur.rowcount
+        if not deleted:
+            raise ValueError(f"留言 #{feedback_id} 不存在")
+
+
 def db_mode() -> str:
     return "postgresql" if _use_postgres() else "sqlite"

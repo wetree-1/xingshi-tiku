@@ -11,6 +11,7 @@ from tiku.db import (
     approve_submission,
     db_mode,
     delete_question,
+    delete_feedback,
     get_question,
     init_db,
     insert_question_admin,
@@ -56,34 +57,51 @@ def ensure_db():
 
 def render_feedback_section() -> None:
     st.markdown("---")
-    st.subheader("💬 留言反馈")
-    st.caption("搜不到、答案有误、功能建议，欢迎留言。仅供小范围复习交流，请勿发布与考试违规相关的内容。")
+    st.subheader("💬 评论区")
+    st.caption("所有人可见。搜不到、答案有误、功能建议，欢迎留言；可选填昵称，不填则显示「匿名同学」。")
+
+    rows = list_feedback(limit=80)
 
     with st.form("feedback_form", clear_on_submit=True):
-        content = st.text_area("留言内容 *", height=100, placeholder="请尽量写清题干或问题描述…")
-        nickname = st.text_input("昵称（可选）")
-        submitted = st.form_submit_button("提交留言", type="primary", use_container_width=True)
+        content = st.text_area("写留言 *", height=100, placeholder="请尽量写清题干或问题描述…", max_chars=500)
+        nickname = st.text_input("昵称（可选）", placeholder="如：张三 / 24级某班")
+        submitted = st.form_submit_button("发布留言", type="primary", use_container_width=True)
 
     if submitted:
         if not content.strip():
             st.error("请先填写留言内容。")
             return
-        fid = add_feedback(content, nickname or None)
-        st.success(f"已提交，编号 #{fid}。感谢反馈！")
+        add_feedback(content, nickname or None)
+        st.success("已发布，刷新后大家都能看到。")
+        st.rerun()
+
+    st.markdown("#### 全部留言")
+    if not rows:
+        st.info("还没有留言，来发第一条吧。")
+        return
+
+    for item in rows:
+        with st.container(border=True):
+            who = (item.get("nickname") or "").strip() or "匿名同学"
+            st.markdown(f"**{who}** · {item['created_at']}")
+            st.write(item["content"])
 
 
 def render_feedback_admin() -> None:
-    rows = list_feedback(limit=50)
-    st.markdown("### 留言反馈")
-    st.caption(f"共 {len(rows)} 条（最近 50 条）")
+    rows = list_feedback(limit=100)
+    st.markdown("### 评论区管理")
+    st.caption(f"共 {len(rows)} 条。下方与同学看到的评论区同步；可删除不当留言。")
     if not rows:
         st.info("暂无留言。")
         return
     for item in rows:
         with st.container(border=True):
-            who = item.get("nickname") or "匿名"
+            who = (item.get("nickname") or "").strip() or "匿名同学"
             st.markdown(f"**#{item['id']}** · {who} · {item['created_at']}")
             st.write(item["content"])
+            if st.button("删除此条", key=f"del_fb_{item['id']}"):
+                delete_feedback(item["id"])
+                st.rerun()
 
 
 def render_search_page():
@@ -356,7 +374,7 @@ def render_admin_page():
         st.info("请先在左侧边栏输入管理员口令登录。")
         return
 
-    tab_sub, tab_fb = st.tabs(["题目审核", "留言反馈"])
+    tab_sub, tab_fb = st.tabs(["题目审核", "评论区管理"])
     with tab_sub:
         _render_submission_review()
     with tab_fb:
@@ -434,7 +452,7 @@ def main():
     st.sidebar.write(f"已收录：**{s['approved']}** 题")
     st.sidebar.write(f"待审核：**{s['pending']}** 条")
     if _is_admin():
-        st.sidebar.write(f"留言反馈：**{s.get('feedback', 0)}** 条")
+        st.sidebar.write(f"评论区：**{s.get('feedback', 0)}** 条")
     st.sidebar.markdown("---")
     if _is_admin():
         st.sidebar.caption("管理员已登录。改口令：Streamlit → Settings → Secrets → admin_password。")
