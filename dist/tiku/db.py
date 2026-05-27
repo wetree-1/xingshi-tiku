@@ -113,6 +113,13 @@ def _schema_sql() -> str:
             CREATE INDEX IF NOT EXISTS idx_questions_topic ON questions(topic);
             CREATE INDEX IF NOT EXISTS idx_questions_status ON questions(status);
             CREATE INDEX IF NOT EXISTS idx_submissions_status ON submissions(status);
+
+            CREATE TABLE IF NOT EXISTS feedback (
+                id SERIAL PRIMARY KEY,
+                content TEXT NOT NULL,
+                nickname TEXT,
+                created_at TEXT NOT NULL
+            );
         """
     return """
         CREATE TABLE IF NOT EXISTS questions (
@@ -148,6 +155,13 @@ def _schema_sql() -> str:
         CREATE INDEX IF NOT EXISTS idx_questions_topic ON questions(topic);
         CREATE INDEX IF NOT EXISTS idx_questions_status ON questions(status);
         CREATE INDEX IF NOT EXISTS idx_submissions_status ON submissions(status);
+
+        CREATE TABLE IF NOT EXISTS feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            content TEXT NOT NULL,
+            nickname TEXT,
+            created_at TEXT NOT NULL
+        );
     """
 
 
@@ -462,7 +476,41 @@ def stats() -> dict[str, int]:
         approved = _fetchone(cur)["c"]
         cur = _execute(conn, "SELECT COUNT(*) AS c FROM submissions WHERE status = 'pending'")
         pending = _fetchone(cur)["c"]
-        return {"approved": approved, "pending": pending}
+        cur = _execute(conn, "SELECT COUNT(*) AS c FROM feedback")
+        feedback = _fetchone(cur)["c"]
+        return {"approved": approved, "pending": pending, "feedback": feedback}
+
+
+def add_feedback(content: str, nickname: str | None = None) -> int:
+    ts = _now()
+    with connect() as conn:
+        if _use_postgres():
+            cur = _execute(
+                conn,
+                """
+                INSERT INTO feedback (content, nickname, created_at)
+                VALUES (?, ?, ?)
+                RETURNING id
+                """,
+                (content.strip(), nickname or None, ts),
+            )
+            return _fetchone(cur)["id"]
+        cur = _execute(
+            conn,
+            "INSERT INTO feedback (content, nickname, created_at) VALUES (?, ?, ?)",
+            (content.strip(), nickname or None, ts),
+        )
+        return cur.lastrowid
+
+
+def list_feedback(limit: int = 100) -> list[dict[str, Any]]:
+    with connect() as conn:
+        cur = _execute(
+            conn,
+            "SELECT * FROM feedback ORDER BY id DESC LIMIT ?",
+            (limit,),
+        )
+        return _fetchall(cur)
 
 
 def db_mode() -> str:

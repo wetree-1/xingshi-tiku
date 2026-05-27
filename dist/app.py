@@ -4,8 +4,9 @@
 import os
 import streamlit as st
 
-from tiku.config import DEFAULT_ADMIN_PASSWORD, TIEBA_FEEDBACK_URL
+from tiku.config import DEFAULT_ADMIN_PASSWORD
 from tiku.db import (
+    add_feedback,
     add_submission,
     approve_submission,
     db_mode,
@@ -13,6 +14,7 @@ from tiku.db import (
     get_question,
     init_db,
     insert_question_admin,
+    list_feedback,
     list_pending_submissions,
     list_questions,
     reject_submission,
@@ -48,30 +50,40 @@ def admin_password() -> str:
     return os.getenv("ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD)
 
 
-def tieba_feedback_url() -> str:
-    """贴吧讨论帖链接，优先读 secrets / 环境变量，其次读 config。"""
-    try:
-        if "tieba_feedback_url" in st.secrets:
-            url = str(st.secrets["tieba_feedback_url"]).strip()
-            if url:
-                return url
-    except Exception:
-        pass
-    return (os.getenv("TIEBA_FEEDBACK_URL") or TIEBA_FEEDBACK_URL or "").strip()
-
-
-def render_feedback_sidebar() -> None:
-    url = tieba_feedback_url()
-    if not url:
-        return
-    st.sidebar.markdown("### 反馈与讨论")
-    st.sidebar.caption("题库有错、搜不到、功能建议，欢迎到贴吧留言。")
-    st.sidebar.link_button("前往贴吧讨论帖", url, use_container_width=True)
-    st.sidebar.markdown("---")
-
-
 def ensure_db():
     init_db()
+
+
+def render_feedback_section() -> None:
+    st.markdown("---")
+    st.subheader("💬 留言反馈")
+    st.caption("搜不到、答案有误、功能建议，欢迎留言。仅供小范围复习交流，请勿发布与考试违规相关的内容。")
+
+    with st.form("feedback_form", clear_on_submit=True):
+        content = st.text_area("留言内容 *", height=100, placeholder="请尽量写清题干或问题描述…")
+        nickname = st.text_input("昵称（可选）")
+        submitted = st.form_submit_button("提交留言", type="primary", use_container_width=True)
+
+    if submitted:
+        if not content.strip():
+            st.error("请先填写留言内容。")
+            return
+        fid = add_feedback(content, nickname or None)
+        st.success(f"已提交，编号 #{fid}。感谢反馈！")
+
+
+def render_feedback_admin() -> None:
+    rows = list_feedback(limit=50)
+    st.markdown("### 留言反馈")
+    st.caption(f"共 {len(rows)} 条（最近 50 条）")
+    if not rows:
+        st.info("暂无留言。")
+        return
+    for item in rows:
+        with st.container(border=True):
+            who = item.get("nickname") or "匿名"
+            st.markdown(f"**#{item['id']}** · {who} · {item['created_at']}")
+            st.write(item["content"])
 
 
 def render_search_page():
@@ -344,6 +356,14 @@ def render_admin_page():
         st.info("请先在左侧边栏输入管理员口令登录。")
         return
 
+    tab_sub, tab_fb = st.tabs(["题目审核", "留言反馈"])
+    with tab_sub:
+        _render_submission_review()
+    with tab_fb:
+        render_feedback_admin()
+
+
+def _render_submission_review() -> None:
     pending = list_pending_submissions()
     st.caption(f"待审核 {len(pending)} 条")
     if not pending:
@@ -389,12 +409,7 @@ def main():
     mode = db_mode()
     st.caption(f"精简版 · {'云端 PostgreSQL' if mode == 'postgresql' else '本地 SQLite'} · 题库优先")
 
-    fb_url = tieba_feedback_url()
-    if fb_url:
-        st.markdown(f"💬 **有问题或建议？** 欢迎到 [贴吧讨论帖]({fb_url}) 留言反馈。")
-
     _render_admin_login_sidebar()
-    render_feedback_sidebar()
 
     m1, m2, m3, m4, m5, m6 = st.tabs(
         ["搜题", "上传新题", "浏览题库", "使用说明", "审核", "题库编辑"]
@@ -413,9 +428,13 @@ def main():
     with m6:
         render_edit_bank_page()
 
+    render_feedback_section()
+
     st.sidebar.markdown("### 统计")
     st.sidebar.write(f"已收录：**{s['approved']}** 题")
     st.sidebar.write(f"待审核：**{s['pending']}** 条")
+    if _is_admin():
+        st.sidebar.write(f"留言反馈：**{s.get('feedback', 0)}** 条")
     st.sidebar.markdown("---")
     if _is_admin():
         st.sidebar.caption("管理员已登录。改口令：Streamlit → Settings → Secrets → admin_password。")
